@@ -1,4 +1,5 @@
 import asyncio
+import html as html_lib
 import json
 import re
 import time
@@ -75,11 +76,40 @@ CONFIG_JS = """
 () => {
     const out = { flashvars: null, sources: [], menu: [], downloads: [] };
     try { if (window.flashvars) out.flashvars = JSON.parse(JSON.stringify(window.flashvars)); } catch (e) {}
-    out.sources = Array.from(document.querySelectorAll('video source, video')).map(n => ({
+    const unwrapAstro = (v) => {
+        if (Array.isArray(v) && v.length === 2 && typeof v[0] === 'number') {
+            if (v[0] === 0) return unwrapAstro(v[1]);
+            if (v[0] === 1 && Array.isArray(v[1])) return v[1].map(unwrapAstro);
+        }
+        if (Array.isArray(v)) return v.map(unwrapAstro);
+        if (v && typeof v === 'object') {
+            const res = {};
+            for (const [k, val] of Object.entries(v)) res[k] = unwrapAstro(val);
+            return res;
+        }
+        return v;
+    };
+    const astroSources = [];
+    for (const isl of document.querySelectorAll('astro-island[props]')) {
+        try {
+            const props = unwrapAstro(JSON.parse(isl.getAttribute('props') || '{}'));
+            if (Array.isArray(props.sources)) {
+                for (const s of props.sources) {
+                    if (s && typeof s.src === 'string' && s.src) {
+                        astroSources.push({ src: s.src, label: s.name || s.label || '', h: 0 });
+                    }
+                }
+            }
+            if (typeof props.initialSource === 'string' && props.initialSource) {
+                astroSources.push({ src: props.initialSource, label: '', h: 0 });
+            }
+        } catch (e) {}
+    }
+    out.sources = astroSources.concat(Array.from(document.querySelectorAll('video source, video')).map(n => ({
         src: n.currentSrc || n.src || '',
         label: n.getAttribute('title') || n.getAttribute('label') || n.getAttribute('data-quality') || n.getAttribute('size') || '',
         h: n.videoHeight || 0
-    })).filter(x => x.src);
+    })).filter(x => x.src));
     out.downloads = Array.from(document.querySelectorAll(
         'a[href*="get_file"], a[href*="get_video"], a[href*=".mp4"]'
     )).map(a => ({ href: a.href, text: (a.innerText || a.title || '').trim().slice(0, 60) }));
@@ -632,6 +662,7 @@ class PimpBunnyEngine:
         player_cfg = {}
 
         def scan(html):
+            html = html_lib.unescape(html)
             found = {}
             for full_url, quality in MP4_PATTERN.findall(html):
                 found[quality] = full_url.replace("&amp;", "&")
@@ -692,9 +723,12 @@ class PimpBunnyEngine:
                     # quality menu so the others are requested, then wait until the set stops growing.
                     # Use the player like a person: play, open the gear icon, pick each quality.
                     gear_log = []
-                    gear = await self._gear_qualities(page, media_seen, gear_log)
-                    for gq, gu in gear.items():
-                        qualities.setdefault(gq, gu)
+                    if len(qualities) < 2:
+                        gear = await self._gear_qualities(page, media_seen, gear_log)
+                        for gq, gu in gear.items():
+                            qualities.setdefault(gq, gu)
+                    else:
+                        gear_log.append(f"skipped: already discovered {sorted(qualities)} from player config")
                     player_html = await self._player_html(page)
                     for gl in gear_log:
                         print(f"  [gear] {gl}", flush=True)
