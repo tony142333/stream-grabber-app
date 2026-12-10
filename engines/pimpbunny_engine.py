@@ -31,8 +31,13 @@ LINK_JS = """
         const info = card ? card.querySelector('[class*="ui-card-info"]') : null;
         return {
             url: a.href,
-            title: ((info && info.innerText) || a.getAttribute('title') || (img && img.alt) || a.innerText || '')
-                       .trim().split('\\n')[0],
+            // Prefer explicit title sources over the info block (which can start with the model name)
+            title: (a.getAttribute('title')
+                       || (card && card.querySelector('[class*="title" i]') && card.querySelector('[class*="title" i]').innerText)
+                       || (img && img.alt)
+                       || (info && info.innerText)
+                       || a.innerText || '')
+                       .trim().replace(/\\s*\\n\\s*/g, ' '),
             thumb: img ? (img.dataset.original || img.dataset.src || img.currentSrc || img.src || '') : ''
         };
     });
@@ -40,6 +45,82 @@ LINK_JS = """
 """
 
 REDIRECT_CODES = (301, 302, 303, 307, 308)
+
+QUALITY_RE = re.compile(r"(2160|1440|1080|720|480|360|240)\s*p?", re.I)
+LABEL_ALIASES = {"4k": "2160p", "uhd": "2160p", "2k": "1440p", "fhd": "1080p", "full hd": "1080p", "hd": "720p"}
+
+
+def norm_quality(label):
+    """'1080', '1080p', 'Full HD', '4K' -> '1080p' / '2160p'. Returns None if not a quality."""
+    if not label:
+        return None
+    t = str(label).strip().lower()
+    if t in LABEL_ALIASES:
+        return LABEL_ALIASES[t]
+    m = QUALITY_RE.search(t)
+    return f"{m.group(1)}p" if m else None
+
+
+# Reads everything the player knows about its qualities, straight from the live page.
+CONFIG_JS = """
+() => {
+    const out = { flashvars: null, sources: [], menu: [] };
+    try { if (window.flashvars) out.flashvars = JSON.parse(JSON.stringify(window.flashvars)); } catch (e) {}
+    out.sources = Array.from(document.querySelectorAll('video source, video')).map(n => ({
+        src: n.currentSrc || n.src || '',
+        label: n.getAttribute('title') || n.getAttribute('label') || n.getAttribute('data-quality') || n.getAttribute('size') || '',
+        h: n.videoHeight || 0
+    })).filter(x => x.src);
+    out.menu = Array.from(document.querySelectorAll(
+        '[class*="quality" i] *, [class*="resolution" i] *, [class*="menu" i] li, [class*="setting" i] *, [data-quality], [data-res]'
+    )).map(n => (n.innerText || n.getAttribute('data-quality') || n.getAttribute('data-res') || '').trim())
+      .filter(t => t && t.length < 20);
+    return out;
+}
+"""
+
+# KVS-style inline config: video_url / video_alt_url[N] with matching *_text labels.
+FLASHVAR_URL_RE = re.compile(r"""(video_(?:alt_)?url\d*)\s*[:=]\s*['"]([^'"]+)['"]""")
+FLASHVAR_TEXT_RE = re.compile(r"""(video_(?:alt_)?url\d*_text)\s*[:=]\s*['"]([^'"]+)['"]""")
+
+
+def parse_player_config(html, cfg):
+    """
+    Collect {quality: url} from (a) inline flashvars in the HTML, (b) window.flashvars,
+    (c) <source>/<video> elements. Obfuscated 'function/0/...' values are skipped
+    (the player decodes them; the decoded src is picked up from the <video> element).
+    """
+    found = {}
+    pairs = {}
+    for key, val in FLASHVAR_URL_RE.findall(html):
+        pairs.setdefault(key, {})["url"] = val
+    for key, val in FLASHVAR_TEXT_RE.findall(html):
+        pairs.setdefault(key.replace("_text", ""), {})["label"] = val
+    fv = (cfg or {}).get("flashvars") or {}
+    for key, val in fv.items():
+        if re.fullmatch(r"video_(?:alt_)?url\d*", key) and isinstance(val, str):
+            pairs.setdefault(key, {})["url"] = val
+        elif re.fullmatch(r"video_(?:alt_)?url\d*_text", key) and isinstance(val, str):
+            pairs.setdefault(key.replace("_text", ""), {})["label"] = val
+    for d in pairs.values():
+        url, q = d.get("url", ""), norm_quality(d.get("label", ""))
+        if url.startswith("http") and ".mp4" in url and q:
+            found[q] = url.replace("&amp;", "&")
+        elif not q and url.startswith("http"):
+            m = re.search(r"_(\d{3,4})p\.mp4", url)
+            if m:
+                found[m.group(1) + "p"] = url.replace("&amp;", "&")
+    for src in (cfg or {}).get("sources", []):
+        u = src.get("src", "")
+        if not u.startswith("http") or ".mp4" not in u:
+            continue
+        q = norm_quality(src.get("label")) or (f"{src['h']}p" if src.get("h") else None)
+        if not q:
+            m = re.search(r"_(\d{3,4})p\.mp4", u)
+            q = f"{m.group(1)}p" if m else None
+        if q:
+            found.setdefault(q, u)
+    return found
 
 
 class PimpBunnyEngine:
@@ -140,6 +221,53 @@ class PimpBunnyEngine:
             except Exception:
                 continue
 
+    async def _cycle_qualities(self, page):
+        """
+        Open the player's settings/quality menu and click every quality entry so the
+        browser makes the real request for each one (captured by on_request).
+        Best effort: never raises.
+        """
+        for opener in ['[class*="setting" i]', '[class*="quality" i]', '[aria-label*="quality" i]',
+                       '[aria-label*="setting" i]', '.fp-settings', '.vjs-menu-button', '.jw-icon-settings']:
+            try:
+                el = page.locator(opener).first
+                if await el.count():
+                    await el.click(timeout=1500)
+                    await page.wait_for_timeout(500)
+                    break
+            except Exception:
+                continue
+        try:
+            items = page.get_by_text(re.compile(r"^\s*(2160|1440|1080|720|480|360)\s*p?\s*$|^\s*(4k|full hd|hd)\s*$", re.I))
+            n = min(await items.count(), 8)
+            for i in range(n):
+                try:
+                    await items.nth(i).click(timeout=1500, force=True)
+                    await page.wait_for_timeout(1800)   # let the player request that quality
+                    await self._try_play(page)
+                except Exception:
+                    continue
+        except Exception:
+            pass
+
+    async def _read_config(self, page):
+        try:
+            return await page.evaluate(CONFIG_JS)
+        except Exception:
+            return {}
+
+    async def _read_title(self, page):
+        try:
+            t = await page.evaluate(
+                "() => { const og = document.querySelector('meta[property=\"og:title\"]');"
+                " const h1 = document.querySelector('h1');"
+                " return (h1 && h1.innerText.trim()) || (og && og.content) || document.title || ''; }")
+            t = re.sub(r"\s+", " ", t or "").strip()
+            t = re.sub(r"\s*[-|]\s*(pimp\s*bunny|pimpbunny)[^-|]*$", "", t, flags=re.I)
+            return t
+        except Exception:
+            return ""
+
     async def _resolve_and_validate(self, context, url, referer, label):
         """
         Use the live browser session (same cookies / UA / IP as the page) to request
@@ -215,10 +343,14 @@ class PimpBunnyEngine:
             if m:
                 sniffed[m.group(1) + "p"] = u
 
+        player_cfg = {}
+
         def scan(html):
             found = {}
             for full_url, quality in MP4_PATTERN.findall(html):
                 found[quality] = full_url.replace("&amp;", "&")
+            for q, u in parse_player_config(html, player_cfg).items():
+                found.setdefault(q, u)
             return found
 
         validated = {}
@@ -256,11 +388,9 @@ class PimpBunnyEngine:
                 while time.monotonic() - t0 < max_wait:
                     try:
                         content = (await page.content()).replace("\\/", "/")
+                        player_cfg.clear(); player_cfg.update(await self._read_config(page))
                         qualities = {**scan(content), **sniffed}
                         if qualities:
-                            await page.wait_for_timeout(2000)   # let other qualities show up
-                            content = (await page.content()).replace("\\/", "/")
-                            qualities = {**scan(content), **sniffed}
                             break
                     except Exception:
                         # Ignore transient navigation content-refresh errors
@@ -270,6 +400,37 @@ class PimpBunnyEngine:
                         await self._try_play(page)
                         played = True
                     await page.wait_for_timeout(1000)
+
+                if qualities:
+                    # The player usually loads only its default quality. Click through the
+                    # quality menu so the others are requested, then wait until the set stops growing.
+                    await self._cycle_qualities(page)
+                    stable_since, last_n = time.monotonic(), -1
+                    settle_deadline = time.monotonic() + 12
+                    while time.monotonic() < settle_deadline:
+                        try:
+                            content = (await page.content()).replace("\\/", "/")
+                            player_cfg.clear(); player_cfg.update(await self._read_config(page))
+                            qualities = {**scan(content), **sniffed, **qualities}
+                        except Exception:
+                            pass
+                        if len(qualities) != last_n:
+                            last_n, stable_since = len(qualities), time.monotonic()
+                        elif time.monotonic() - stable_since >= 3:
+                            break
+                        await page.wait_for_timeout(1000)
+                    print(f"  [debug] qualities discovered: {sorted(qualities, key=lambda q: int(q[:-1]), reverse=True)}", flush=True)
+                    try:
+                        with open("pb_quality_debug.json", "w", encoding="utf-8") as f:
+                            json.dump({"url": video_url, "qualities": sorted(qualities),
+                                       "sniffed": sorted(sniffed),
+                                       "media_requests": [self._mask(u)[:200] for u in media_seen[:30]],
+                                       "menu_text": player_cfg.get("menu", [])[:40],
+                                       "sources": [{**x, "src": self._mask(x["src"])[:200]} for x in player_cfg.get("sources", [])],
+                                       "flashvar_keys": sorted((player_cfg.get("flashvars") or {}).keys())},
+                                      f, indent=2)
+                    except Exception:
+                        pass
 
                 info = {}
                 if not qualities:
@@ -303,6 +464,8 @@ class PimpBunnyEngine:
                     print(f"  [debug] browser-verified qualities: {list(validated.keys()) or 'NONE'}", flush=True)
                     for q, n in notes.items():
                         print(f"  [debug]   {q}: {n}", flush=True)
+
+                page_title = await self._read_title(page)
 
                 # cookies AFTER requests so any cookie set during redirects is included
                 cookies = await context.cookies()
@@ -340,6 +503,7 @@ class PimpBunnyEngine:
         ordered = dict(sorted(final.items(), key=lambda kv: int(kv[0][:-1]), reverse=True))
         return {
             "referer": video_url,
+            "title": page_title,
             "cookies": cookie_str,
             "user_agent": UA,
             "streams": ordered,

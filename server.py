@@ -66,6 +66,7 @@ class CatalogRequest(BaseModel):
 class BatchDownloadRequest(BaseModel):
     video_urls: list[str]
     quality: str = "1080p"
+    titles: dict[str, str] = {}   # optional: video url -> full title from the catalog
 
 ANSI_ESCAPE = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
 
@@ -409,12 +410,20 @@ def pick_quality(requested: str, available: list[str]):
     chosen = below[-1] if below else (nums[0] if nums else None)
     return f"{chosen}p" if chosen else None
 
-def make_filename(url: str, quality: str, task_id: str) -> str:
-    slug = url.rstrip("/").split("/")[-1] or f"pb_{task_id}"
-    slug = re.sub(r"[^A-Za-z0-9._-]+", "_", slug).strip("_")[:120]
-    name = f"{slug}_{quality}.mp4"
+def sanitize_title(title: str, max_len: int = 150) -> str:
+    """Keep unicode letters/digits, drop characters that are unsafe in filenames."""
+    t = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", title or "")
+    t = re.sub(r"\s+", " ", t).strip(" .")
+    return t[:max_len].rstrip(" .")
+
+def make_filename(url: str, title: str, quality: str, task_id: str) -> str:
+    base = sanitize_title(title)
+    if not base:   # fall back to the URL slug
+        slug = url.rstrip("/").split("/")[-1] or f"pb_{task_id}"
+        base = re.sub(r"[^A-Za-z0-9._-]+", "_", slug).strip("_")[:120]
+    name = f"{base} [{quality}].mp4"
     if os.path.exists(os.path.join(DOWNLOADS_PATH, name)):
-        name = f"{slug}_{quality}_{task_id}.mp4"
+        name = f"{base} [{quality}] {task_id}.mp4"
     return name
 
 @app.post("/api/pb/catalog")
@@ -426,7 +435,7 @@ async def get_catalog(payload: CatalogRequest):
         raise HTTPException(status_code=502, detail=f"Scrape failed: {e}")
     return {"status": "success", "count": len(videos), "videos": videos}
 
-async def process_one_video(task_id: str, url: str, quality: str):
+async def process_one_video(task_id: str, url: str, quality: str, catalog_title: str = ""):
     """Probe one video, then run the existing download worker. Limited by pb_semaphore."""
     loop = asyncio.get_running_loop()
     async with pb_semaphore:
@@ -443,11 +452,16 @@ async def process_one_video(task_id: str, url: str, quality: str):
             if not chosen:
                 push_log_sync(f"STATUS:{task_id}:FAILED:No qualities found")
                 return
+            avail = ", ".join(probe["available_qualities"])
+            push_log_sync(f"[{task_id}] [PB] Available qualities: {avail}")
             if chosen != quality:
                 push_log_sync(f"[{task_id}] [PB] {quality} unavailable, using {chosen}")
 
-            filename = make_filename(url, chosen, task_id)
-            push_log_sync(f"STATUS:{task_id}:FOUND:Stream found at {chosen}")
+            # Page title from the probe is the most reliable; catalog title is the fallback.
+            title = probe.get("title") or catalog_title
+            filename = make_filename(url, title, chosen, task_id)
+            note = f"Stream found at {chosen}" + (f" ({quality} not available; have {avail})" if chosen != quality else "")
+            push_log_sync(f"STATUS:{task_id}:FOUND:{note}")
             # download_process_worker emits FILENAME/STATUS/PROGRESS with this same task_id.
             # Awaiting it keeps the semaphore held until the file is finished.
             await loop.run_in_executor(
@@ -469,7 +483,7 @@ async def queue_batch(payload: BatchDownloadRequest):
         t_id = uuid.uuid4().hex[:6]
         tasks.append({"id": t_id, "url": url})
         push_log_sync(f"STATUS:{t_id}:QUEUED:Waiting for a free slot")
-        job = asyncio.create_task(process_one_video(t_id, url, payload.quality))
+        job = asyncio.create_task(process_one_video(t_id, url, payload.quality, payload.titles.get(url, "")))
         pb_jobs.add(job)
         job.add_done_callback(pb_jobs.discard)
 
