@@ -145,6 +145,74 @@ def parse_player_config(html, cfg):
     return found
 
 
+# --- helpers for driving the player's gear (settings) menu ---
+VIDEO_STATE_JS = """
+() => {
+    let best = null, area = 0;
+    for (const v of document.querySelectorAll('video')) {
+        const r = v.getBoundingClientRect();
+        const a = r.width * r.height;
+        if (a > area) { area = a; best = v; }
+    }
+    if (!best) return null;
+    const r = best.getBoundingClientRect();
+    return { box: { x: r.x, y: r.y, w: r.width, h: r.height },
+             src: best.currentSrc || best.src || '', h: best.videoHeight || 0, paused: best.paused };
+}
+"""
+
+GEAR_CANDIDATES_JS = """
+(box) => {
+    const out = [];
+    const els = document.querySelectorAll('button, [role="button"], a, div, span, i, svg, li');
+    for (const el of els) {
+        const r = el.getBoundingClientRect();
+        if (r.width < 8 || r.height < 8 || r.width > 90 || r.height > 90) continue;
+        const cx = r.x + r.width / 2, cy = r.y + r.height / 2;
+        if (cx < box.x || cx > box.x + box.w || cy < box.y + box.h * 0.70 || cy > box.y + box.h) continue;
+        const st = getComputedStyle(el);
+        if (st.visibility === 'hidden' || st.display === 'none' || st.pointerEvents === 'none') continue;
+        const label = (el.getAttribute('aria-label') || el.getAttribute('title') ||
+                       el.getAttribute('class') || el.getAttribute('id') || el.tagName) + '';
+        out.push({ cx: cx, cy: cy, label: label.slice(0, 70), tag: el.tagName });
+    }
+    return out;
+}
+"""
+
+QUALITY_ITEMS_JS = """
+() => {
+    const re = /^\\s*(2160|1440|1080|720|480|360|240)\\s*p?(\\s*(hd|fhd|uhd))?\\s*$|^\\s*(4k|full hd|hd)\\s*$/i;
+    const out = [];
+    for (const el of document.querySelectorAll('li, button, a, div, span, label, [role="menuitem"], [role="option"]')) {
+        if (el.children.length > 2) continue;
+        const t = (el.innerText || '').trim();
+        if (!t || t.length > 14 || !re.test(t)) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width < 4 || r.height < 4) continue;
+        const st = getComputedStyle(el);
+        if (st.visibility === 'hidden' || st.display === 'none') continue;
+        out.push({ text: t, cx: r.x + r.width / 2, cy: r.y + r.height / 2 });
+    }
+    return out;
+}
+"""
+
+PLAYER_HTML_JS = """
+() => {
+    let best = null, area = 0;
+    for (const v of document.querySelectorAll('video')) {
+        const r = v.getBoundingClientRect();
+        if (r.width * r.height > area) { area = r.width * r.height; best = v; }
+    }
+    if (!best) return '';
+    let el = best;
+    for (let i = 0; i < 3 && el.parentElement && el.parentElement !== document.body; i++) el = el.parentElement;
+    return el.outerHTML.slice(0, 8000);
+}
+"""
+
+
 class PimpBunnyEngine:
     def __init__(self, headless=True):
         self.headless = headless
@@ -289,6 +357,138 @@ class PimpBunnyEngine:
             return t
         except Exception:
             return ""
+
+    async def _player_html(self, page):
+        try:
+            html = await page.evaluate(PLAYER_HTML_JS)
+            return re.sub(r"(acctoken=)[^&\"'\s]+", r"\1***", html or "")
+        except Exception:
+            return ""
+
+    async def _gear_qualities(self, page, media_seen, log):
+        """
+        Drive the player the way a person does: play the video, open the gear (settings)
+        icon, click each quality in the menu, and take the file the player then loads.
+        Returns {"1080p": url, ...}. Never raises; everything it does is written to `log`.
+        """
+        found = {}
+        try:
+            await self._try_play(page)
+            await page.wait_for_timeout(1500)
+
+            async def vstate():
+                try:
+                    return await page.evaluate(VIDEO_STATE_JS) or {}
+                except Exception:
+                    return {}
+
+            async def items():
+                try:
+                    return await page.evaluate(QUALITY_ITEMS_JS)
+                except Exception:
+                    return []
+
+            st = await vstate()
+            if not st.get("box"):
+                log.append("no visible <video> element found (player may be inside an iframe)")
+                return found
+            box = st["box"]
+            log.append(f"video box={ {k: int(v) for k, v in box.items()} } h={st.get('h')} src={self._mask(st.get('src', ''))[:80]}")
+
+            async def reveal():
+                await page.mouse.move(box["x"] + box["w"] / 2, box["y"] + box["h"] / 2)
+                await page.wait_for_timeout(300)
+                await page.mouse.move(box["x"] + box["w"] * 0.6, box["y"] + box["h"] * 0.9)
+                await page.wait_for_timeout(300)
+
+            await reveal()
+            cands = await page.evaluate(GEAR_CANDIDATES_JS, box)
+            skip = re.compile(r"full[-_ ]?screen|\bvolume|\bmute|\bplay\b|\bpause|\bnext\b|\bprev|\bseek|\bprogress|\btime(line)?\b", re.I)
+            prefer = re.compile(r"setting|gear|cog|quality|config|resolution|menu", re.I)
+            cands = [c for c in cands if not skip.search(c["label"])]
+            cands.sort(key=lambda c: (0 if prefer.search(c["label"]) else 1, -c["cx"]))
+            ordered, seen_pts = [], set()
+            for c in cands:
+                key = (round(c["cx"] / 6), round(c["cy"] / 6))
+                if key not in seen_pts:
+                    seen_pts.add(key)
+                    ordered.append(c)
+            log.append(f"{len(ordered)} control candidates: " +
+                       "; ".join(f"{c['tag']}:{c['label'][:28]}@{int(c['cx'])},{int(c['cy'])}" for c in ordered[:12]))
+
+            gear, menu = None, []
+            for c in ordered[:10]:
+                await reveal()
+                await page.mouse.click(c["cx"], c["cy"])
+                await page.wait_for_timeout(600)
+                menu = await items()
+                if menu:
+                    gear = c
+                    log.append(f"gear icon = {c['tag']}:{c['label'][:40]} -> menu {[m['text'] for m in menu]}")
+                    try:
+                        await page.screenshot(path="pb_player_menu.png")
+                    except Exception:
+                        pass
+                    break
+                await page.keyboard.press("Escape")
+
+            if not gear:
+                log.append("no gear/menu with quality entries appeared")
+                try:
+                    await page.screenshot(path="pb_player_menu.png")
+                except Exception:
+                    pass
+                return found
+
+            labels = {}
+            for m in menu:
+                q = norm_quality(m["text"])
+                if q:
+                    labels.setdefault(q, m["text"])
+            order = sorted(labels, key=lambda q: int(q[:-1]), reverse=True)
+            log.append(f"qualities in menu: {order}")
+
+            used = set()
+            for q in order:
+                cur = [m for m in await items() if norm_quality(m["text"]) == q]
+                if not cur:     # the previous click closed the menu: reopen it
+                    await reveal()
+                    await page.mouse.click(gear["cx"], gear["cy"])
+                    await page.wait_for_timeout(600)
+                    cur = [m for m in await items() if norm_quality(m["text"]) == q]
+                if not cur:
+                    log.append(f"{q}: menu entry not found after reopening")
+                    continue
+                before_idx = len(media_seen)
+                before_src = (await vstate()).get("src", "")
+                await page.mouse.click(cur[0]["cx"], cur[0]["cy"])
+
+                url = None
+                for _ in range(16):      # wait up to ~8 s for the player to load that quality
+                    await page.wait_for_timeout(500)
+                    for u in media_seen[before_idx:]:
+                        if ".mp4" in u and (re.search(r"_\d{3,4}p\.mp4", u) or is_site_media(u)) and u not in used:
+                            url = u
+                    now = await vstate()
+                    src = now.get("src", "")
+                    if not url and src.startswith("http") and src != before_src and src not in used:
+                        url = src
+                    if url:
+                        break
+                if not url:   # quality may already have been the active one
+                    now = await vstate()
+                    src = now.get("src", "")
+                    if src.startswith("http") and abs((now.get("h") or 0) - int(q[:-1])) <= 16 and src not in used:
+                        url = src
+                if url:
+                    found[q] = url
+                    used.add(url)
+                    log.append(f"{q}: {self._mask(url)[:110]}")
+                else:
+                    log.append(f"{q}: clicked, but no new video file was loaded")
+        except Exception as e:
+            log.append(f"error: {type(e).__name__}: {str(e)[:150]}")
+        return found
 
     async def _resolve_and_validate(self, context, url, referer, label):
         """
@@ -452,7 +652,14 @@ class PimpBunnyEngine:
                 if qualities:
                     # The player usually loads only its default quality. Click through the
                     # quality menu so the others are requested, then wait until the set stops growing.
-                    await self._cycle_qualities(page)
+                    # Use the player like a person: play, open the gear icon, pick each quality.
+                    gear_log = []
+                    gear = await self._gear_qualities(page, media_seen, gear_log)
+                    for gq, gu in gear.items():
+                        qualities.setdefault(gq, gu)
+                    player_html = await self._player_html(page)
+                    for gl in gear_log:
+                        print(f"  [gear] {gl}", flush=True)
                     stable_since, last_n = time.monotonic(), -1
                     settle_deadline = time.monotonic() + 12
                     while time.monotonic() < settle_deadline:
@@ -476,6 +683,8 @@ class PimpBunnyEngine:
                         with open("pb_quality_debug.json", "w", encoding="utf-8") as f:
                             json.dump({"url": video_url,
                                        "qualities": sorted(qualities),
+                                       "gear_log": gear_log,
+                                       "player_html": player_html,
                                        "sniffed": sorted(sniffed),
                                        "menu_text": player_cfg.get("menu", [])[:40],
                                        "flashvar_keys": sorted((player_cfg.get("flashvars") or {}).keys()),
@@ -508,22 +717,6 @@ class PimpBunnyEngine:
                                                   "sec-fetch-mode", "sec-fetch-site", "user-agent")}
                         print(f"  [debug] headers the browser sent on its own mp4 request: {shown}", flush=True)
                         print(f"  [debug] (all header names: {sorted(media_headers.keys())})", flush=True)
-
-                    # Try the same file under other quality names (..._720p.mp4 -> ..._1080p.mp4),
-                    # exactly like the older engines do. Each candidate is verified; failures are dropped.
-                    base_url = next((u for u in qualities.values() if re.search(r"_\d{3,4}p\.mp4", u)), None)
-                    if base_url:
-                        print("  [debug] probing rewritten quality variants...", flush=True)
-                        for cand in ("2160p", "1440p", "1080p", "720p", "480p", "360p"):
-                            if cand in qualities:
-                                continue
-                            cu = re.sub(r"_\d{3,4}p\.mp4", f"_{cand}.mp4", base_url, count=1)
-                            ok, final_url, note = await self._resolve_and_validate(context, cu, video_url, cand)
-                            notes[cand] = note
-                            if ok:
-                                qualities[cand] = cu
-                                validated[cand] = final_url
-                                print(f"  [debug] rewritten variant works: {cand}", flush=True)
 
                     ordered_try = sorted(qualities.items(), key=lambda kv: int(kv[0][:-1]), reverse=True)
                     for q, u in ordered_try:
