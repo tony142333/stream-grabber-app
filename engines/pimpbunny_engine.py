@@ -366,9 +366,13 @@ class PimpBunnyEngine:
                     except Exception:
                         pass
             # name styles seen: ..._1080p.mp4  and  .../850x480.mp4
-            m = re.search(r"_(\d{3,4})p\.mp4", u) or re.search(r"\d{3,4}x(\d{3,4})\.mp4", u)
-            if m and is_site_media(u):
-                sniffed[m.group(1) + "p"] = u
+            m = re.search(r"_(\d{3,4})p\.mp4", u)
+            if m:
+                sniffed[m.group(1) + "p"] = u      # same as the original code
+            else:
+                m = re.search(r"\d{3,4}x(\d{3,4})\.mp4", u)
+                if m and is_site_media(u):
+                    sniffed[m.group(1) + "p"] = u
 
         player_cfg = {}
 
@@ -488,8 +492,26 @@ class PimpBunnyEngine:
                         print(f"  [debug] headers the browser sent on its own mp4 request: {shown}", flush=True)
                         print(f"  [debug] (all header names: {sorted(media_headers.keys())})", flush=True)
 
+                    # Try the same file under other quality names (..._720p.mp4 -> ..._1080p.mp4),
+                    # exactly like the older engines do. Each candidate is verified; failures are dropped.
+                    base_url = next((u for u in qualities.values() if re.search(r"_\d{3,4}p\.mp4", u)), None)
+                    if base_url:
+                        print("  [debug] probing rewritten quality variants...", flush=True)
+                        for cand in ("2160p", "1440p", "1080p", "720p", "480p", "360p"):
+                            if cand in qualities:
+                                continue
+                            cu = re.sub(r"_\d{3,4}p\.mp4", f"_{cand}.mp4", base_url, count=1)
+                            ok, final_url, note = await self._resolve_and_validate(context, cu, video_url, cand)
+                            notes[cand] = note
+                            if ok:
+                                qualities[cand] = cu
+                                validated[cand] = final_url
+                                print(f"  [debug] rewritten variant works: {cand}", flush=True)
+
                     ordered_try = sorted(qualities.items(), key=lambda kv: int(kv[0][:-1]), reverse=True)
                     for q, u in ordered_try:
+                        if q in validated:
+                            continue
                         ok, final_url, note = await self._resolve_and_validate(context, u, video_url, q)
                         notes[q] = note
                         if ok:
