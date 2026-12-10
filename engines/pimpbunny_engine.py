@@ -181,7 +181,7 @@ GEAR_CANDIDATES_JS = """
 """
 
 QUALITY_ITEMS_JS = """
-() => {
+(box) => {
     const re = /^\\s*(2160|1440|1080|720|480|360|240)\\s*p?(\\s*(hd|fhd|uhd))?\\s*$|^\\s*(4k|full hd|hd)\\s*$/i;
     const out = [];
     for (const el of document.querySelectorAll('li, button, a, div, span, label, [role="menuitem"], [role="option"]')) {
@@ -190,11 +190,32 @@ QUALITY_ITEMS_JS = """
         if (!t || t.length > 14 || !re.test(t)) continue;
         const r = el.getBoundingClientRect();
         if (r.width < 4 || r.height < 4) continue;
+        const cx = r.x + r.width / 2, cy = r.y + r.height / 2;
+        if (cx < box.x - 40 || cx > box.x + box.w + 40 || cy < box.y - 40 || cy > box.y + box.h + 40) continue;
         const st = getComputedStyle(el);
-        if (st.visibility === 'hidden' || st.display === 'none') continue;
-        out.push({ text: t, cx: r.x + r.width / 2, cy: r.y + r.height / 2 });
+        if (st.visibility === 'hidden' || st.display === 'none' || st.opacity === '0') continue;
+        out.push({ text: t, cx: cx, cy: cy });
     }
     return out;
+}
+"""
+
+SUBMENU_QUALITY_JS = """
+(box) => {
+    const re = /quality|resolution/i;
+    for (const el of document.querySelectorAll('li, button, a, div, span, [role="menuitem"]')) {
+        if (el.children.length > 3) continue;
+        const t = (el.innerText || '').trim();
+        if (!t || t.length > 30 || !re.test(t)) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width < 10 || r.height < 10) continue;
+        const cx = r.x + r.width / 2, cy = r.y + r.height / 2;
+        if (cx < box.x - 40 || cx > box.x + box.w + 40 || cy < box.y - 40 || cy > box.y + box.h + 40) continue;
+        const st = getComputedStyle(el);
+        if (st.visibility === 'hidden' || st.display === 'none' || st.opacity === '0') continue;
+        return { text: t, cx: cx, cy: cy };
+    }
+    return null;
 }
 """
 
@@ -384,7 +405,7 @@ class PimpBunnyEngine:
 
             async def items():
                 try:
-                    return await page.evaluate(QUALITY_ITEMS_JS)
+                    return await page.evaluate(QUALITY_ITEMS_JS, box)
                 except Exception:
                     return []
 
@@ -416,14 +437,28 @@ class PimpBunnyEngine:
             log.append(f"{len(ordered)} control candidates: " +
                        "; ".join(f"{c['tag']}:{c['label'][:28]}@{int(c['cx'])},{int(c['cy'])}" for c in ordered[:12]))
 
-            gear, menu = None, []
+            baseline_pts = {(round(m["cx"] / 6), round(m["cy"] / 6), m["text"]) for m in await items()}
+
+            def new_items(cur_list):
+                return [m for m in cur_list if (round(m["cx"] / 6), round(m["cy"] / 6), m["text"]) not in baseline_pts]
+
+            gear, submenu, menu = None, None, []
             for c in ordered[:10]:
                 await reveal()
                 await page.mouse.click(c["cx"], c["cy"])
                 await page.wait_for_timeout(600)
-                menu = await items()
-                if menu:
+                found_now = new_items(await items())
+                if not found_now:
+                    sub = await page.evaluate(SUBMENU_QUALITY_JS, box)
+                    if sub:
+                        await page.mouse.click(sub["cx"], sub["cy"])
+                        await page.wait_for_timeout(500)
+                        found_now = new_items(await items())
+                        if found_now:
+                            submenu = sub
+                if len({norm_quality(m["text"]) for m in found_now if norm_quality(m["text"])}) >= 2 or found_now:
                     gear = c
+                    menu = found_now
                     log.append(f"gear icon = {c['tag']}:{c['label'][:40]} -> menu {[m['text'] for m in menu]}")
                     try:
                         await page.screenshot(path="pb_player_menu.png")
@@ -450,12 +485,15 @@ class PimpBunnyEngine:
 
             used = set()
             for q in order:
-                cur = [m for m in await items() if norm_quality(m["text"]) == q]
+                cur = [m for m in new_items(await items()) if norm_quality(m["text"]) == q]
                 if not cur:     # the previous click closed the menu: reopen it
                     await reveal()
                     await page.mouse.click(gear["cx"], gear["cy"])
-                    await page.wait_for_timeout(600)
-                    cur = [m for m in await items() if norm_quality(m["text"]) == q]
+                    await page.wait_for_timeout(500)
+                    if submenu:
+                        await page.mouse.click(submenu["cx"], submenu["cy"])
+                        await page.wait_for_timeout(500)
+                    cur = [m for m in new_items(await items()) if norm_quality(m["text"]) == q]
                 if not cur:
                     log.append(f"{q}: menu entry not found after reopening")
                     continue
