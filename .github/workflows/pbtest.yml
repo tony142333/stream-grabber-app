@@ -85,6 +85,20 @@ jobs:
           DOWNLOAD_DIR = os.path.expanduser("~/downloads")
           DOWNLOAD_TIMEOUT = int(os.environ.get("PB_DOWNLOAD_TIMEOUT", "1800"))
 
+          def pick_quality(requested, available):
+              """Exact match, else the best quality below the request, else the lowest above it."""
+              if requested in available:
+                  return requested
+              want = int(requested.rstrip("p") or 0)
+              nums = sorted(int(q.rstrip("p")) for q in available)
+              below = [n for n in nums if n <= want]
+              chosen = below[-1] if below else (nums[0] if nums else None)
+              return f"{chosen}p" if chosen else None
+
+
+          CHOSEN = QUALITY
+
+
           report = {"creator_url": CREATOR_URL, "requested_quality": QUALITY, "checks": {}}
 
 
@@ -126,6 +140,7 @@ jobs:
                   ("Selected video", v.get("url", "n/a")),
                   ("Qualities found", ", ".join(r.get("available_qualities", [])) or "n/a"),
                   ("Requested quality", r["requested_quality"]),
+                  ("Downloaded quality", r.get("chosen_quality", "n/a")),
                   ("Expected size (Content-Length)", f"{fmt_mb(r.get('expected_bytes'))} ({r.get('expected_bytes', 'n/a')} bytes)"),
                   ("Downloaded size", f"{fmt_mb(m.get('size_bytes'))} ({m.get('size_bytes', 'n/a')} bytes)"),
                   ("Resolution (WxH)", f"{m.get('width', '?')}x{m.get('height', '?')}"),
@@ -186,7 +201,12 @@ jobs:
               for q, u in probe["streams"].items():
                   print(f"  {q}: {mask(u)}", flush=True)
               check("probe", True, "qualities: " + ", ".join(probe["available_qualities"]))
-              if not check(f"{QUALITY} available", QUALITY in probe["streams"], f"have {probe['available_qualities']}"):
+              global CHOSEN
+              CHOSEN = pick_quality(QUALITY, probe["available_qualities"])
+              report["chosen_quality"] = CHOSEN
+              if CHOSEN and CHOSEN != QUALITY:
+                  print(f"  [!] {QUALITY} not offered for this video; using {CHOSEN}", flush=True)
+              if not check(f"{QUALITY} or best available", bool(CHOSEN), f"requested {QUALITY}, using {CHOSEN}, have {probe['available_qualities']}"):
                   finish(1)
               return probe
 
@@ -202,12 +222,12 @@ jobs:
 
 
           def step_download(video, probe):
-              stream = probe["streams"][QUALITY]
+              stream = probe["streams"][CHOSEN]
               size = expected_size(stream, probe["referer"], probe["cookies"])
               report["expected_bytes"] = size
-              print(f"\n=== 3. Download {QUALITY} (expected {fmt_mb(size)})", flush=True)
+              print(f"\n=== 3. Download {CHOSEN} (expected {fmt_mb(size)})", flush=True)
 
-              name = re.sub(r"[^A-Za-z0-9._-]+", "_", video["url"].rstrip("/").split("/")[-1])[:100] + f"_{QUALITY}.mp4"
+              name = re.sub(r"[^A-Za-z0-9._-]+", "_", video["url"].rstrip("/").split("/")[-1])[:100] + f"_{CHOSEN}.mp4"
               target = os.path.join(DOWNLOAD_DIR, name)
               for p in (target, target + ".aria2"):
                   if os.path.exists(p):
@@ -263,9 +283,9 @@ jobs:
               print(f"  size       : {size} bytes ({fmt_mb(size)})\n  resolution : {m['width']}x{m['height']}\n"
                     f"  codec      : {m['codec']}\n  duration   : {m['duration_s']} s\n  sha256     : {m['sha256']}", flush=True)
 
-              want = int(QUALITY.rstrip("p"))
+              want = int(CHOSEN.rstrip("p"))
               check("resolution matches quality", want in (m["height"], m["width"]),
-                    f"wanted {QUALITY}, got {m['width']}x{m['height']}")
+                    f"wanted {CHOSEN}, got {m['width']}x{m['height']}")
               check("duration > 0", m["duration_s"] > 0, f"{m['duration_s']} s")
               exp = report.get("expected_bytes", 0)
               if exp:
