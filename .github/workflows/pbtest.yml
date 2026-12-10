@@ -300,6 +300,7 @@ jobs:
             pb_report.json
             pb_probe_debug.html
             pb_quality_debug.json
+            pb_player.png
           retention-days: 14
           if-no-files-found: ignore
 

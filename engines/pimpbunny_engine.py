@@ -2,7 +2,7 @@ import asyncio
 import json
 import re
 import time
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 from playwright.async_api import async_playwright
 
@@ -46,6 +46,15 @@ LINK_JS = """
 
 REDIRECT_CODES = (301, 302, 303, 307, 308)
 
+MIN_VIDEO_BYTES = 5 * 1024 * 1024   # real videos are tens/hundreds of MB; ad previews are ~1-2 MB
+
+
+def is_site_media(url):
+    """True only for files hosted on pimpbunny.com or its subdomains (ads/trackers live elsewhere)."""
+    host = urlparse(url).hostname or ""
+    return host == "pimpbunny.com" or host.endswith(".pimpbunny.com")
+
+
 QUALITY_RE = re.compile(r"(2160|1440|1080|720|480|360|240)\s*p?", re.I)
 LABEL_ALIASES = {"4k": "2160p", "uhd": "2160p", "2k": "1440p", "fhd": "1080p", "full hd": "1080p", "hd": "720p"}
 
@@ -64,13 +73,16 @@ def norm_quality(label):
 # Reads everything the player knows about its qualities, straight from the live page.
 CONFIG_JS = """
 () => {
-    const out = { flashvars: null, sources: [], menu: [] };
+    const out = { flashvars: null, sources: [], menu: [], downloads: [] };
     try { if (window.flashvars) out.flashvars = JSON.parse(JSON.stringify(window.flashvars)); } catch (e) {}
     out.sources = Array.from(document.querySelectorAll('video source, video')).map(n => ({
         src: n.currentSrc || n.src || '',
         label: n.getAttribute('title') || n.getAttribute('label') || n.getAttribute('data-quality') || n.getAttribute('size') || '',
         h: n.videoHeight || 0
     })).filter(x => x.src);
+    out.downloads = Array.from(document.querySelectorAll(
+        'a[href*="get_file"], a[href*="get_video"], a[href*=".mp4"]'
+    )).map(a => ({ href: a.href, text: (a.innerText || a.title || '').trim().slice(0, 60) }));
     out.menu = Array.from(document.querySelectorAll(
         '[class*="quality" i] *, [class*="resolution" i] *, [class*="menu" i] li, [class*="setting" i] *, [data-quality], [data-res]'
     )).map(n => (n.innerText || n.getAttribute('data-quality') || n.getAttribute('data-res') || '').trim())
@@ -112,14 +124,24 @@ def parse_player_config(html, cfg):
                 found[m.group(1) + "p"] = url.replace("&amp;", "&")
     for src in (cfg or {}).get("sources", []):
         u = src.get("src", "")
-        if not u.startswith("http") or ".mp4" not in u:
-            continue
+        if not u.startswith("http") or ".mp4" not in u or not is_site_media(u):
+            continue   # ad / preview <video> elements on other hosts are ignored
         q = norm_quality(src.get("label")) or (f"{src['h']}p" if src.get("h") else None)
         if not q:
             m = re.search(r"_(\d{3,4})p\.mp4", u) or re.search(r"\d{3,4}x(\d{3,4})\.mp4", u)
             q = f"{m.group(1)}p" if m else None
         if q:
             found.setdefault(q, u)
+    for d in (cfg or {}).get("downloads", []):
+        u = d.get("href", "")
+        if not u.startswith("http") or not (is_site_media(u) or "/get_" in u):
+            continue
+        q = norm_quality(d.get("text")) or None
+        if not q:
+            m = re.search(r"_(\d{3,4})p\.mp4", u)
+            q = f"{m.group(1)}p" if m else None
+        if q:
+            found.setdefault(q, u.replace("&amp;", "&"))
     return found
 
 
@@ -309,6 +331,10 @@ class PimpBunnyEngine:
                 current = urljoin(current, loc)
                 continue
             if status in (200, 206):
+                tm = re.search(r"/(\d+)\s*$", crange or "")
+                total = int(tm.group(1)) if tm else (int(resp.headers.get("content-length", 0)) if status == 200 else 0)
+                if total and total < MIN_VIDEO_BYTES:
+                    return False, url, f"too small ({total} bytes) - ad/preview, not the video"
                 return True, current, f"HTTP {status} {crange}".strip()
             return False, url, f"HTTP {status} at hop {hop}"
 
@@ -341,7 +367,7 @@ class PimpBunnyEngine:
                         pass
             # name styles seen: ..._1080p.mp4  and  .../850x480.mp4
             m = re.search(r"_(\d{3,4})p\.mp4", u) or re.search(r"\d{3,4}x(\d{3,4})\.mp4", u)
-            if m:
+            if m and is_site_media(u):
                 sniffed[m.group(1) + "p"] = u
 
         player_cfg = {}
@@ -422,13 +448,19 @@ class PimpBunnyEngine:
                         await page.wait_for_timeout(1000)
                     print(f"  [debug] qualities discovered: {sorted(qualities, key=lambda q: int(q[:-1]), reverse=True)}", flush=True)
                     try:
+                        await page.screenshot(path="pb_player.png")
+                    except Exception:
+                        pass
+                    try:
                         with open("pb_quality_debug.json", "w", encoding="utf-8") as f:
-                            json.dump({"url": video_url, "qualities": sorted(qualities),
+                            json.dump({"url": video_url,
+                                       "qualities": sorted(qualities),
                                        "sniffed": sorted(sniffed),
-                                       "media_requests": [self._mask(u)[:200] for u in media_seen[:30]],
                                        "menu_text": player_cfg.get("menu", [])[:40],
-                                       "sources": [{**x, "src": self._mask(x["src"])[:200]} for x in player_cfg.get("sources", [])],
-                                       "flashvar_keys": sorted((player_cfg.get("flashvars") or {}).keys())},
+                                       "flashvar_keys": sorted((player_cfg.get("flashvars") or {}).keys()),
+                                       "downloads": [{**x, "href": self._mask(x["href"])[:200]} for x in player_cfg.get("downloads", [])][:20],
+                                       "sources": [{**x, "src": self._mask(x["src"])[:200]} for x in player_cfg.get("sources", [])][:10],
+                                       "site_media_requests": [self._mask(u)[:200] for u in media_seen if is_site_media(u)][:15]},
                                       f, indent=2)
                     except Exception:
                         pass
@@ -497,9 +529,13 @@ class PimpBunnyEngine:
 
         # Prefer browser-verified (redirect-resolved) URLs. If a quality failed
         # verification, still pass the original so behaviour never regresses.
-        final = {}
-        for q, original in qualities.items():
-            final[q] = validated.get(q, original)
+        if validated:
+            final = dict(validated)
+            dropped = sorted(set(qualities) - set(validated))
+            if dropped:
+                print(f"  [debug] dropped unverified qualities: {dropped}", flush=True)
+        else:
+            final = dict(qualities)   # nothing verified: keep old behaviour
 
         ordered = dict(sorted(final.items(), key=lambda kv: int(kv[0][:-1]), reverse=True))
         return {
