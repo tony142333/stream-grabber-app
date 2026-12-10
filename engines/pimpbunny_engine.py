@@ -331,11 +331,28 @@ class PimpBunnyEngine:
                 current = urljoin(current, loc)
                 continue
             if status in (200, 206):
+                ctype = (resp.headers.get("content-type") or "").lower()
+                clen = resp.headers.get("content-length", "")
+                # A real video answers with a media content-type. HTML/JSON/text here means an error,
+                # login or "not available" page that merely returned HTTP 200.
+                if ctype.startswith("text/") or "html" in ctype or "json" in ctype:
+                    try:
+                        snippet = re.sub(r"\s+", " ", (await resp.text())[:160])
+                    except Exception:
+                        snippet = ""
+                    print(f"  [resolve] {label}: NOT a video (content-type={ctype}, length={clen}) body: {snippet}", flush=True)
+                    return False, url, f"not media (content-type {ctype})"
                 tm = re.search(r"/(\d+)\s*$", crange or "")
-                total = int(tm.group(1)) if tm else (int(resp.headers.get("content-length", 0)) if status == 200 else 0)
-                if total and total < MIN_VIDEO_BYTES:
-                    return False, url, f"too small ({total} bytes) - ad/preview, not the video"
-                return True, current, f"HTTP {status} {crange}".strip()
+                if tm:
+                    total = int(tm.group(1))
+                elif status == 200 and clen.isdigit():
+                    total = int(clen)
+                else:
+                    total = 0
+                if total < 5 * 1024 * 1024:
+                    print(f"  [resolve] {label}: rejected (size={total or 'unknown'}, content-type={ctype or 'none'}) - not the real video", flush=True)
+                    return False, url, f"too small or unknown size ({total or 'unknown'} bytes)"
+                return True, current, f"HTTP {status} {crange} {ctype}".strip()
             return False, url, f"HTTP {status} at hop {hop}"
 
         return False, url, "too many redirects"
