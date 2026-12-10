@@ -24,7 +24,7 @@ on:
     paths:
       - "engines/**"
       - "downloader.py"
-      - ".github/workflows/pb-test.yml"
+      - ".github/workflows/pbtest.yml"
 
 jobs:
   pb-single-page:
@@ -287,6 +287,10 @@ jobs:
 
           python pb_verify.py
 
+      - name: Show quality debug
+        if: ${{ always() }}
+        run: cat pb_quality_debug.json || echo "no pb_quality_debug.json written"
+
       - name: Upload report
         uses: actions/upload-artifact@v4
         if: ${{ always() }}
@@ -295,6 +299,7 @@ jobs:
           path: |
             pb_report.json
             pb_probe_debug.html
+            pb_quality_debug.json
           retention-days: 14
           if-no-files-found: ignore
 

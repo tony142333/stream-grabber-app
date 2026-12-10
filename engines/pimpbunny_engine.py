@@ -116,7 +116,7 @@ def parse_player_config(html, cfg):
             continue
         q = norm_quality(src.get("label")) or (f"{src['h']}p" if src.get("h") else None)
         if not q:
-            m = re.search(r"_(\d{3,4})p\.mp4", u)
+            m = re.search(r"_(\d{3,4})p\.mp4", u) or re.search(r"\d{3,4}x(\d{3,4})\.mp4", u)
             q = f"{m.group(1)}p" if m else None
         if q:
             found.setdefault(q, u)
@@ -332,14 +332,15 @@ class PimpBunnyEngine:
 
         def on_request(req):
             u = req.url
-            if re.search(r"\.(mp4|m3u8|webm)(\?|/|$)", u):
+            if re.search(r"\.(mp4|m3u8|webm)(\?|&|/|$)", u) or "remote_control.php" in u:
                 media_seen.append(u)
                 if not media_headers:
                     try:
                         media_headers.update(req.headers)
                     except Exception:
                         pass
-            m = re.search(r"_(\d{3,4})p\.mp4", u)
+            # name styles seen: ..._1080p.mp4  and  .../850x480.mp4
+            m = re.search(r"_(\d{3,4})p\.mp4", u) or re.search(r"\d{3,4}x(\d{3,4})\.mp4", u)
             if m:
                 sniffed[m.group(1) + "p"] = u
 
