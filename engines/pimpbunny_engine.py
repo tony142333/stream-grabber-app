@@ -274,9 +274,11 @@ class PimpBunnyEngine:
         Does not follow pagination.
         Returns list of {"url", "title", "thumb"} (deduplicated, order preserved).
         """
-        base_url = creator_url.split('?')[0].rstrip('/')
+        parsed = urlparse(creator_url.strip())
+        path = parsed.path.rstrip('/') + '/'
+        target = parsed._replace(path=path, fragment='').geturl()
         seen = {}
-        print(f"Starting bulk scrape for: {base_url}", flush=True)
+        print(f"Starting bulk scrape for: {target}", flush=True)
 
         async with async_playwright() as p:
             browser = await p.chromium.launch(
@@ -295,7 +297,6 @@ class PimpBunnyEngine:
             )
             page = await context.new_page()
             try:
-                target = f"{base_url}/"
                 print(f"Scraping page: {target}", flush=True)
 
                 response = await page.goto(target, wait_until="domcontentloaded", timeout=45000)
