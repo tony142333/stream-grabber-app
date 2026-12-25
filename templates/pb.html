@@ -4,78 +4,197 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>PB Bulk Grabber</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%2338bdf8'%3E%3Cpolygon points='13 2 3 14 12 14 11 22 21 10 12 10 13 2'%3E%3C/polygon%3E%3C/svg%3E">
     <link rel="stylesheet" href="/static/css/style.css">
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     <style>
-        body { height: auto; min-height: 100vh; overflow-y: auto; }
-        .pb-wrap { max-width: 1200px; margin: 0 auto; padding: 1.5rem; display: flex; flex-direction: column; gap: 1.25rem; }
-        .pb-top { display: flex; justify-content: space-between; align-items: center; }
-        .pb-top h1 { font-size: 1.25rem; }
-        .pb-top a { color: var(--accent); text-decoration: none; font-size: .85rem; }
-        .pb-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px; padding: 1rem; }
-        .row { display: flex; gap: .6rem; flex-wrap: wrap; align-items: center; }
-        .pb-card input[type=text], .pb-card select {
-            background: var(--bg-input); color: var(--text-main); border: 1px solid var(--border);
-            border-radius: 6px; padding: 9px 12px; font-size: .9rem; font-family: var(--font-sans);
+        body {
+            height: auto;
+            min-height: 100vh;
+            overflow-y: auto;
+            background-image:
+                radial-gradient(circle at 15% 10%, rgba(56, 189, 248, 0.14) 0%, transparent 40%),
+                radial-gradient(circle at 85% 20%, rgba(168, 85, 247, 0.12) 0%, transparent 42%),
+                radial-gradient(circle at 50% 90%, rgba(16, 185, 129, 0.08) 0%, transparent 45%);
         }
-        #creatorUrl { flex: 1; min-width: 260px; }
-        .btn { background: var(--accent); color: #04121c; border: 0; border-radius: 6px; padding: 9px 16px;
-               font-weight: 600; cursor: pointer; font-size: .85rem; }
-        .btn:disabled { opacity: .45; cursor: not-allowed; }
-        .btn.ghost { background: transparent; color: var(--text-muted); border: 1px solid #334155; }
-        .muted { color: var(--text-muted); font-size: .8rem; }
-        .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: .75rem; margin-top: .9rem;
-                max-height: 52vh; overflow-y: auto; padding-right: 4px; }
-        .vcard { position: relative; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; cursor: pointer;
-                 background: #0a1020; }
-        .vcard.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent-glow); }
-        .vcard img { width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block; background: #111a2e; }
-        .vcard .t { font-size: .75rem; padding: 6px 8px; line-height: 1.25; max-height: 3.2em; overflow: hidden; }
-        .vcard input { position: absolute; top: 8px; left: 8px; width: 18px; height: 18px; accent-color: var(--accent); }
-        .task { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; padding: 10px 0; border-bottom: 1px solid var(--border); }
-        .task:last-child { border-bottom: 0; }
-        .task .nm { font-size: .85rem; word-break: break-all; }
-        .bar { grid-column: 1 / -1; height: 6px; background: #0f172a; border-radius: 3px; overflow: hidden; }
-        .bar > div { height: 100%; width: 0%; background: var(--accent); transition: width .3s; }
-        .meta { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-        .tag { font-size: .7rem; padding: 2px 8px; border-radius: 999px; background: #1e293b; color: #cbd5e1; }
-        .tag.ok { background: rgba(16,185,129,.2); color: var(--success); }
-        .tag.bad { background: rgba(239,68,68,.2); color: var(--danger); }
-        .tag.run { background: rgba(56,189,248,.18); color: var(--accent); }
-        .tag.wait { background: rgba(245,158,11,.18); color: var(--warning); }
-        .ctl button { background: transparent; border: 1px solid #334155; color: #cbd5e1; border-radius: 4px;
-                      padding: 2px 8px; font-size: .75rem; cursor: pointer; margin-left: 4px; }
-        #msg { min-height: 1.2em; }
-        .err { color: var(--danger); }
+        .pb-wrap { max-width: 1320px; margin: 0 auto; padding: 1.75rem 1.5rem 3rem; display: flex; flex-direction: column; gap: 1.25rem; }
+
+        .pb-header {
+            display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 1rem;
+            padding: 1rem 1.4rem; border-radius: 14px;
+            background: rgba(11, 17, 32, 0.72); border: 1px solid var(--border); backdrop-filter: blur(16px);
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+        }
+        .pb-brand { display: flex; align-items: center; gap: 0.75rem; }
+        .pb-brand-icon {
+            width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center;
+            background: linear-gradient(135deg, rgba(56,189,248,0.22), rgba(168,85,247,0.22));
+            border: 1px solid rgba(56,189,248,0.45); color: var(--accent);
+            box-shadow: 0 0 18px rgba(56,189,248,0.25);
+        }
+        .pb-brand h1 { font-size: 1.15rem; font-weight: 700; letter-spacing: -0.02em; }
+        .pb-brand span { font-size: 0.72rem; color: var(--text-muted); font-family: var(--font-mono); }
+
+        .telemetry { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
+        .stat-pill {
+            display: flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px;
+            background: rgba(15, 23, 42, 0.75); border: 1px solid var(--border);
+            font-family: var(--font-mono); font-size: 0.76rem; color: #cbd5e1;
+        }
+        .stat-pill b { color: var(--accent); }
+        .stat-pill.speed b { color: #34d399; }
+        .back-link {
+            color: var(--text-muted); text-decoration: none; font-size: 0.82rem; font-weight: 500;
+            padding: 6px 12px; border-radius: 8px; border: 1px solid var(--border); transition: all 0.2s;
+        }
+        .back-link:hover { color: #fff; border-color: var(--accent); background: rgba(56,189,248,0.08); }
+
+        .pb-card {
+            background: var(--bg-card); border: 1px solid var(--border); border-radius: 14px;
+            padding: 1.25rem 1.4rem; backdrop-filter: blur(14px);
+            box-shadow: 0 8px 28px rgba(0, 0, 0, 0.28);
+            transition: border-color 0.25s ease;
+        }
+        .pb-card:hover { border-color: rgba(56, 189, 248, 0.28); }
+        .row { display: flex; gap: 0.65rem; flex-wrap: wrap; align-items: center; }
+
+        .pb-input, .pb-select {
+            background: rgba(9, 14, 26, 0.85); color: var(--text-main); border: 1px solid var(--border);
+            border-radius: 8px; padding: 10px 14px; font-size: 0.88rem; font-family: var(--font-sans);
+            outline: none; transition: all 0.2s ease;
+        }
+        .pb-input:focus, .pb-select:focus {
+            border-color: var(--accent); box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.16);
+        }
+        #creatorUrl { flex: 1; min-width: 280px; font-family: var(--font-mono); font-size: 0.84rem; }
+        #searchFilter { width: 220px; padding: 7px 12px; font-size: 0.82rem; }
+
+        .btn-glow {
+            background: linear-gradient(135deg, #38bdf8 0%, #6366f1 100%); color: #fff; border: 0;
+            border-radius: 8px; padding: 10px 18px; font-weight: 600; font-size: 0.85rem; cursor: pointer;
+            box-shadow: 0 4px 16px rgba(56, 189, 248, 0.3); transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+        }
+        .btn-glow:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 6px 22px rgba(99, 102, 241, 0.45); }
+        .btn-glow:active:not(:disabled) { transform: translateY(0); }
+        .btn-glow:disabled { opacity: 0.4; cursor: not-allowed; box-shadow: none; }
+
+        .btn-ghost {
+            background: rgba(255, 255, 255, 0.03); color: #cbd5e1; border: 1px solid var(--border);
+            border-radius: 8px; padding: 8px 13px; font-size: 0.8rem; font-weight: 500; cursor: pointer; transition: all 0.2s;
+        }
+        .btn-ghost:hover { border-color: var(--accent); color: #fff; background: rgba(56, 189, 248, 0.08); }
+
+        .muted { color: var(--text-muted); font-size: 0.8rem; }
+        .err { color: var(--danger); font-size: 0.82rem; }
+
+        .grid {
+            display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 0.9rem;
+            margin-top: 1rem; max-height: 54vh; overflow-y: auto; padding: 4px 6px 4px 2px;
+        }
+        .vcard {
+            position: relative; border: 1px solid var(--border); border-radius: 10px; overflow: hidden;
+            cursor: pointer; background: rgba(10, 16, 32, 0.85);
+            transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.2s, box-shadow 0.2s;
+        }
+        .vcard:hover { transform: translateY(-3px); border-color: rgba(56, 189, 248, 0.5); box-shadow: 0 10px 24px rgba(0,0,0,0.4); }
+        .vcard.sel {
+            border-color: var(--accent);
+            box-shadow: 0 0 0 1px var(--accent), 0 8px 22px rgba(56, 189, 248, 0.2);
+        }
+        .vcard-thumb { position: relative; aspect-ratio: 16/9; overflow: hidden; background: #0f172a; }
+        .vcard img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform 0.35s ease; }
+        .vcard:hover img { transform: scale(1.05); }
+        .vcard .check-badge {
+            position: absolute; top: 8px; left: 8px; width: 22px; height: 22px; border-radius: 6px;
+            background: rgba(7, 10, 17, 0.72); border: 1.5px solid rgba(255,255,255,0.35);
+            display: grid; place-items: center; color: transparent; font-size: 0.78rem; font-weight: 700;
+            backdrop-filter: blur(6px); transition: all 0.18s;
+        }
+        .vcard.sel .check-badge { background: var(--accent); border-color: var(--accent); color: #04121c; box-shadow: 0 0 12px var(--accent-glow); }
+        .vcard .t {
+            font-size: 0.78rem; font-weight: 500; padding: 8px 10px; line-height: 1.3;
+            display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: #e2e8f0;
+        }
+
+        .tasks-list { display: flex; flex-direction: column; gap: 0.85rem; margin-top: 1rem; }
+        .dl-card {
+            background: rgba(10, 16, 30, 0.8); border: 1px solid var(--border); border-radius: 12px;
+            padding: 0.95rem 1.15rem; display: flex; flex-direction: column; gap: 0.6rem;
+            animation: card-appear 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+            transition: border-color 0.2s, box-shadow 0.2s;
+        }
+        .dl-card:hover { border-color: var(--border-active); box-shadow: 0 6px 20px rgba(0,0,0,0.3); }
+        .dl-top { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+        .dl-name { font-size: 0.88rem; font-weight: 600; color: #f8fafc; word-break: break-word; }
+        .dl-meta { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-family: var(--font-mono); font-size: 0.75rem; color: var(--text-muted); }
+        .dl-ctl { display: flex; gap: 6px; }
+        .dl-ctl button {
+            background: rgba(255,255,255,0.04); border: 1px solid var(--border); color: #e2e8f0;
+            border-radius: 6px; padding: 3px 9px; font-size: 0.72rem; cursor: pointer; transition: all 0.15s;
+        }
+        .dl-ctl button:hover { border-color: var(--accent); color: var(--accent); }
+        .dl-ctl button.danger:hover { border-color: var(--danger); color: var(--danger); }
+
+        .tag {
+            font-size: 0.68rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;
+            padding: 3px 9px; border-radius: 999px; white-space: nowrap;
+        }
+        .tag.wait { background: rgba(245, 158, 11, 0.14); color: var(--warning); border: 1px solid rgba(245, 158, 11, 0.35); }
+        .tag.run  { background: rgba(56, 189, 248, 0.14); color: var(--accent); border: 1px solid rgba(56, 189, 248, 0.4); animation: breathe-accent 2s infinite; }
+        .tag.ok   { background: rgba(16, 185, 129, 0.14); color: var(--success); border: 1px solid rgba(16, 185, 129, 0.4); }
+        .tag.bad  { background: rgba(239, 68, 68, 0.14); color: var(--danger); border: 1px solid rgba(239, 68, 68, 0.4); }
     </style>
 </head>
 <body>
 <div class="pb-wrap">
-    <div class="pb-top">
-        <h1>PB Bulk Grabber</h1>
-        <a href="/">&larr; Back to main console</a>
-    </div>
-
-    <!-- 1. Creator URL -->
-    <div class="pb-card">
-        <div class="row">
-            <input type="text" id="creatorUrl" placeholder="https://pimpbunny.com/onlyfans-creators/creator-name/">
-            <button class="btn" id="btnFetch" onclick="fetchCatalog()">Fetch videos</button>
+    <header class="pb-header">
+        <div class="pb-brand">
+            <div class="pb-brand-icon">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+                </svg>
+            </div>
+            <div>
+                <h1>PB Bulk Grabber</h1>
+                <span>Parallel Engine &bull; Chrome TLS</span>
+            </div>
         </div>
-        <div id="msg" class="muted" style="margin-top:.6rem"></div>
-    </div>
+        <div class="telemetry">
+            <div class="stat-pill">Active: <b id="statActive">0</b></div>
+            <div class="stat-pill speed">Speed: <b id="statSpeed">0.0 MiB/s</b></div>
+            <div class="stat-pill">Disk: <b id="statDisk">-- GB</b></div>
+            <a class="back-link" href="/">&larr; Main Console</a>
+        </div>
+    </header>
 
-    <!-- 2. Catalog + selection -->
-    <div class="pb-card" id="catalogCard" style="display:none">
+    <section class="pb-card">
+        <div class="row">
+            <input type="text" class="pb-input" id="creatorUrl" placeholder="https://pimpbunny.com/onlyfans-creators/creator-name/">
+            <button class="btn-glow" id="btnFetch" onclick="fetchCatalog()">Fetch Videos</button>
+        </div>
+        <div id="msg" class="muted" style="margin-top:0.65rem; min-height:1.2em;"></div>
+    </section>
+
+    <section class="pb-card" id="catalogCard" style="display:none">
         <div class="row" style="justify-content:space-between">
             <div class="row">
-                <span id="countLabel" class="muted"></span>
-                <button class="btn ghost" onclick="selectAll(true)">Select all</button>
-                <button class="btn ghost" onclick="selectAll(false)">Select none</button>
+                <span id="countLabel" class="muted" style="font-family:var(--font-mono)"></span>
+                <button class="btn-ghost" onclick="selectAll(true)">Select All</button>
+                <button class="btn-ghost" onclick="selectAll(false)">None</button>
+                <input type="text" class="pb-input" id="searchFilter" placeholder="Filter titles..." oninput="renderGrid()">
             </div>
             <div class="row">
+                <label class="muted" for="parallel">Parallel</label>
+                <select class="pb-select" id="parallel" onchange="updateConcurrency()">
+                    <option value="1">1x</option>
+                    <option value="2">2x</option>
+                    <option value="3">3x</option>
+                    <option value="4" selected>4x</option>
+                    <option value="5">5x</option>
+                    <option value="6">6x</option>
+                </select>
                 <label class="muted" for="quality">Quality</label>
-                <select id="quality">
+                <select class="pb-select" id="quality">
                     <option>2160p</option>
                     <option>1440p</option>
                     <option selected>1080p</option>
@@ -83,27 +202,36 @@
                     <option>480p</option>
                     <option>360p</option>
                 </select>
-                <button class="btn" id="btnQueue" onclick="queueSelected()" disabled>Queue 0 videos</button>
+                <button class="btn-glow" id="btnQueue" onclick="queueSelected()" disabled>Queue 0 videos</button>
             </div>
         </div>
         <div class="grid" id="grid"></div>
-    </div>
+    </section>
 
-    <!-- 3. Live downloads -->
-    <div class="pb-card" id="tasksCard" style="display:none">
+    <section class="pb-card" id="tasksCard" style="display:none">
         <div class="row" style="justify-content:space-between">
-            <strong style="font-size:.95rem">Downloads</strong>
-            <button class="btn ghost" onclick="clearDone()">Clear finished</button>
+            <strong style="font-size:0.98rem; letter-spacing:-0.01em;">Download Queue</strong>
+            <button class="btn-ghost" onclick="clearDone()">Clear Finished</button>
         </div>
-        <div id="tasks"></div>
+        <div class="tasks-list" id="tasks"></div>
+    </section>
+</div>
+
+<div id="previewModal" class="preview-modal" onclick="closePreview()">
+    <div class="preview-box" onclick="event.stopPropagation()">
+        <div class="preview-box-header">
+            <h3 id="previewTitle" style="font-size:0.92rem; color:#fff;">Preview</h3>
+            <button onclick="closePreview()" style="background:transparent; border:none; color:#94a3b8; font-size:1.2rem; cursor:pointer;">✕</button>
+        </div>
+        <video id="previewPlayer" controls autoplay></video>
     </div>
 </div>
 
 <script>
-    let videos = [];                 // [{url,title,thumb}]
-    const selected = new Set();      // urls
-    const tasks = {};                // id -> {el, nameEl, tagEl, barEl, pctEl, spdEl, ctlEl, state}
-    const earlyEvents = {};          // events that arrived before the queue response created the row
+    let videos = [];
+    const selected = new Set();
+    const tasks = {};
+    const earlyEvents = {};
 
     const $ = id => document.getElementById(id);
     const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -114,13 +242,56 @@
         m.className = isErr ? 'err' : 'muted';
     }
 
-    /* ---------- Catalog ---------- */
+    async function pollDisk() {
+        try {
+            const res = await fetch('/api/sysinfo');
+            const d = await res.json();
+            $('statDisk').textContent = `${d.disk_free_gb} GB free`;
+        } catch (e) {}
+    }
+    pollDisk();
+    setInterval(pollDisk, 12000);
+
+    async function updateConcurrency() {
+        const val = parseInt($('parallel').value, 10);
+        try {
+            await fetch('/api/pb/concurrency', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ max_parallel: val })
+            });
+            say(`Parallel download slots set to ${val}x.`);
+        } catch (e) {}
+    }
+
+    function parseSpeedToMiB(spd) {
+        if (!spd) return 0;
+        const m = spd.match(/([\d.]+)\s*(GiB|MiB|KiB|B|GB|MB|KB)/i);
+        if (!m) return 0;
+        const v = parseFloat(m[1]);
+        const u = m[2].toLowerCase();
+        if (u.startsWith('g')) return v * 1024;
+        if (u.startsWith('m')) return v;
+        if (u.startsWith('k')) return v / 1024;
+        return v / (1024 * 1024);
+    }
+
+    function updateTelemetry() {
+        let active = 0, totalMiB = 0;
+        Object.values(tasks).forEach(t => {
+            if (['QUEUED', 'SEARCHING', 'FOUND', 'DOWNLOADING'].includes(t.state)) active++;
+            if (t.state === 'DOWNLOADING') totalMiB += (t.speedMiB || 0);
+        });
+        $('statActive').textContent = active;
+        $('statSpeed').textContent = `${totalMiB.toFixed(1)} MiB/s`;
+    }
+
     async function fetchCatalog() {
         const url = $('creatorUrl').value.trim();
         if (!url) return say('Paste a creator URL first.', true);
 
         $('btnFetch').disabled = true;
-        say('Crawling pages... this can take a minute for big profiles.');
+        say('Crawling creator page...');
         try {
             const res = await fetch('/api/pb/catalog', {
                 method: 'POST',
@@ -132,10 +303,11 @@
 
             videos = data.videos;
             selected.clear();
-            videos.forEach(v => selected.add(v.url));   // preselect everything
+            videos.forEach(v => selected.add(v.url));
+            $('searchFilter').value = '';
             renderGrid();
             $('catalogCard').style.display = 'block';
-            say(videos.length ? `Found ${videos.length} videos.` : 'No videos found (selectors may need tuning).', !videos.length);
+            say(videos.length ? `Found ${videos.length} videos.` : 'No videos found.', !videos.length);
         } catch (e) {
             say('Fetch failed: ' + e.message, true);
         } finally {
@@ -144,10 +316,16 @@
     }
 
     function renderGrid() {
-        $('grid').innerHTML = videos.map((v, i) => `
+        const q = ($('searchFilter').value || '').trim().toLowerCase();
+        const filtered = videos.map((v, i) => ({ v, i })).filter(({ v }) =>
+            !q || (v.title || '').toLowerCase().includes(q) || v.url.toLowerCase().includes(q)
+        );
+        $('grid').innerHTML = filtered.map(({ v, i }) => `
             <div class="vcard ${selected.has(v.url) ? 'sel' : ''}" onclick="toggle(${i})">
-                <input type="checkbox" ${selected.has(v.url) ? 'checked' : ''} onclick="event.stopPropagation(); toggle(${i})">
-                ${v.thumb ? `<img src="${esc(v.thumb)}" loading="lazy" referrerpolicy="no-referrer" alt="">` : '<img alt="">'}
+                <div class="vcard-thumb">
+                    ${v.thumb ? `<img src="${esc(v.thumb)}" loading="lazy" referrerpolicy="no-referrer" alt="">` : ''}
+                    <div class="check-badge">✓</div>
+                </div>
                 <div class="t">${esc(v.title || v.url.split('/').filter(Boolean).pop())}</div>
             </div>`).join('');
         updateCount();
@@ -166,25 +344,26 @@
     }
 
     function updateCount() {
-        $('countLabel').textContent = `${selected.size} of ${videos.length} selected`;
+        $('countLabel').textContent = `${selected.size} / ${videos.length} selected`;
         const b = $('btnQueue');
         b.textContent = `Queue ${selected.size} video${selected.size === 1 ? '' : 's'}`;
         b.disabled = selected.size === 0;
     }
 
-    /* ---------- Queue ---------- */
     async function queueSelected() {
         const urls = videos.filter(v => selected.has(v.url)).map(v => v.url);
         if (!urls.length) return;
 
         $('btnQueue').disabled = true;
         try {
+            const parallel = parseInt($('parallel').value, 10);
             const res = await fetch('/api/pb/queue', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     video_urls: urls,
                     quality: $('quality').value,
+                    max_parallel: parallel,
                     titles: Object.fromEntries(urls.map(u => [u, ((videos.find(v => v.url === u) || {}).title || '')]))
                 })
             });
@@ -197,7 +376,8 @@
                 createTask(t.id, title || t.url.split('/').filter(Boolean).pop());
                 if (earlyEvents[t.id]) { earlyEvents[t.id].forEach(handleEvent); delete earlyEvents[t.id]; }
             });
-            say(`Queued ${data.tasks.length} videos at ${data.quality}.`);
+            say(`Queued ${data.tasks.length} videos at ${data.quality} (${parallel}x parallel).`);
+            updateTelemetry();
         } catch (e) {
             say('Queue failed: ' + e.message, true);
         } finally {
@@ -205,25 +385,27 @@
         }
     }
 
-    /* ---------- Task rows ---------- */
     function createTask(id, name) {
         const el = document.createElement('div');
-        el.className = 'task';
+        el.className = 'dl-card';
         el.innerHTML = `
-            <div class="nm"></div>
-            <span class="tag wait">Queued</span>
-            <div class="bar"><div></div></div>
-            <div class="meta">
-                <span class="muted"><span class="pct">0%</span> &nbsp; <span class="spd"></span></span>
-                <span class="ctl"></span>
+            <div class="dl-top">
+                <div class="dl-name"></div>
+                <span class="tag wait">Queued</span>
+            </div>
+            <div class="progress-bar-track"><div class="progress-bar-fill"></div></div>
+            <div class="dl-meta">
+                <span><b class="pct" style="color:#fff">0%</b> &nbsp; <span class="size" style="color:var(--accent)"></span> &nbsp; <span class="spd">Waiting for slot...</span></span>
+                <span class="dl-ctl"></span>
             </div>`;
-        el.querySelector('.nm').textContent = name;
+        el.querySelector('.dl-name').textContent = name;
         $('tasks').prepend(el);
         tasks[id] = {
-            el, state: 'QUEUED',
-            nameEl: el.querySelector('.nm'), tagEl: el.querySelector('.tag'),
-            barEl: el.querySelector('.bar > div'), pctEl: el.querySelector('.pct'),
-            spdEl: el.querySelector('.spd'), ctlEl: el.querySelector('.ctl')
+            el, state: 'QUEUED', filename: name, speedMiB: 0,
+            nameEl: el.querySelector('.dl-name'), tagEl: el.querySelector('.tag'),
+            barEl: el.querySelector('.progress-bar-fill'), pctEl: el.querySelector('.pct'),
+            sizeEl: el.querySelector('.size'), spdEl: el.querySelector('.spd'),
+            ctlEl: el.querySelector('.dl-ctl')
         };
     }
 
@@ -247,29 +429,50 @@
         t.tagEl.className = 'tag ' + cls;
         t.tagEl.title = msg || '';
 
-        if (state === 'COMPLETED') { t.barEl.style.width = '100%'; t.pctEl.textContent = '100%'; t.spdEl.textContent = ''; }
-        if (state === 'FAILED' && msg) t.spdEl.textContent = msg.slice(0, 90);
-
-        if (state === 'DOWNLOADING') t.ctlEl.innerHTML =
-            `<button onclick="act('${id}','pause')">Pause</button><button onclick="act('${id}','stop')">Stop</button>`;
-        else if (state === 'PAUSED') t.ctlEl.innerHTML =
-            `<button onclick="act('${id}','resume')">Resume</button><button onclick="act('${id}','stop')">Stop</button>`;
-        else t.ctlEl.innerHTML = '';
+        if (state === 'SEARCHING') t.spdEl.textContent = 'Probing stream...';
+        if (state === 'FOUND') t.spdEl.textContent = msg || 'Waiting for download slot...';
+        if (state === 'COMPLETED') {
+            t.speedMiB = 0; t.barEl.style.width = '100%'; t.pctEl.textContent = '100%'; t.spdEl.textContent = 'Saved';
+            t.ctlEl.innerHTML = `<button onclick="openPreview('/api/preview/file/${encodeURIComponent(t.filename)}', '${esc(t.filename)}')">▶ Play</button>`;
+            pollDisk();
+        } else if (state === 'DOWNLOADING') {
+            t.ctlEl.innerHTML = `<button onclick="openPreview('/api/preview/active/${id}', '${esc(t.filename)}')">👁 Preview</button><button onclick="act('${id}','pause')">Pause</button><button class="danger" onclick="act('${id}','stop')">Stop</button>`;
+        } else if (state === 'PAUSED') {
+            t.speedMiB = 0;
+            t.ctlEl.innerHTML = `<button onclick="act('${id}','resume')">Resume</button><button class="danger" onclick="act('${id}','stop')">Stop</button>`;
+        } else {
+            t.speedMiB = 0;
+            if (state === 'FAILED' && msg) t.spdEl.textContent = msg.slice(0, 90);
+            t.ctlEl.innerHTML = '';
+        }
+        updateTelemetry();
     }
 
     async function act(id, action) {
         try { await fetch(`/api/task/${id}/${action}`, { method: 'POST' }); } catch (e) {}
     }
 
+    function openPreview(url, title) {
+        $('previewTitle').textContent = title;
+        $('previewPlayer').src = url;
+        $('previewModal').style.display = 'flex';
+        $('previewPlayer').play().catch(() => {});
+    }
+
+    function closePreview() {
+        $('previewPlayer').pause();
+        $('previewPlayer').src = '';
+        $('previewModal').style.display = 'none';
+    }
+
     function clearDone() {
         Object.entries(tasks).forEach(([id, t]) => {
             if (['COMPLETED', 'FAILED', 'STOPPED'].includes(t.state)) { t.el.remove(); delete tasks[id]; }
         });
+        updateTelemetry();
     }
 
-    /* ---------- Live events (SSE from /api/logs) ---------- */
     function handleEvent(line) {
-        // STATUS:<id>:<STATE>:<message>   PROGRESS:<id>:<aria2 line>   FILENAME:<id>:<name>
         const kind = line.split(':', 1)[0];
         if (!['STATUS', 'PROGRESS', 'FILENAME'].includes(kind)) return;
 
@@ -278,8 +481,8 @@
         const id = rest.slice(0, i);
         const payload = rest.slice(i + 1);
 
-        if (!tasks[id]) {                       // row not created yet? keep briefly
-            if (kind === 'STATUS') {            // only buffer status changes, cap per id
+        if (!tasks[id]) {
+            if (kind === 'STATUS') {
                 const buf = (earlyEvents[id] = earlyEvents[id] || []);
                 buf.push(line);
                 if (buf.length > 5) buf.shift();
@@ -292,12 +495,20 @@
             const j = payload.indexOf(':');
             setState(id, j === -1 ? payload : payload.slice(0, j), j === -1 ? '' : payload.slice(j + 1));
         } else if (kind === 'FILENAME') {
+            t.filename = payload;
             t.nameEl.textContent = payload;
         } else if (kind === 'PROGRESS') {
             const pct = payload.match(/\((\d+)%\)/);
             const dl = payload.match(/DL:(\S+?)[\s\]]/);
+            const eta = payload.match(/ETA:([^\s\]]+)/);
+            const sz = payload.match(/([0-9.]+[KMGTP]?i?B\/[0-9.]+[KMGTP]?i?B)/i);
             if (pct) { t.barEl.style.width = pct[1] + '%'; t.pctEl.textContent = pct[1] + '%'; }
-            if (dl) t.spdEl.textContent = dl[1] + '/s';
+            if (sz) t.sizeEl.textContent = sz[1];
+            if (dl) {
+                t.speedMiB = parseSpeedToMiB(dl[1]);
+                t.spdEl.textContent = `${dl[1]}/s` + (eta ? ` • ETA ${eta[1]}` : '');
+                updateTelemetry();
+            }
         }
     }
 

@@ -28,16 +28,21 @@ DOWNLOADS_PATH = os.path.expanduser("~/downloads")
 
 log_subscribers: set = set()   # one asyncio.Queue per open /api/logs connection
 main_loop = None
-PB_MAX_PARALLEL = int(os.environ.get("PB_MAX_PARALLEL", "2"))  # set by systemd on EC2; simultaneous PB probe+download jobs
-pb_semaphore = None
+PB_MAX_PROBES = int(os.environ.get("PB_MAX_PROBES", "2"))
+PB_MAX_PARALLEL = int(os.environ.get("PB_MAX_PARALLEL", "4"))
+pb_probe_sem = None
+pb_dl_cond = None
+pb_dl_active = 0
+pb_dl_limit = PB_MAX_PARALLEL
 pb_jobs: set = set()           # strong refs so background tasks aren't garbage-collected
 active_tasks = {}
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global main_loop, pb_semaphore
+    global main_loop, pb_probe_sem, pb_dl_cond
     main_loop = asyncio.get_running_loop()
-    pb_semaphore = asyncio.Semaphore(PB_MAX_PARALLEL)
+    pb_probe_sem = asyncio.Semaphore(PB_MAX_PROBES)
+    pb_dl_cond = asyncio.Condition()
     os.makedirs(DOWNLOADS_PATH, exist_ok=True)
     yield
 
@@ -67,6 +72,10 @@ class BatchDownloadRequest(BaseModel):
     video_urls: list[str]
     quality: str = "1080p"
     titles: dict[str, str] = {}   # optional: video url -> full title from the catalog
+    max_parallel: int | None = None
+
+class ConcurrencyRequest(BaseModel):
+    max_parallel: int
 
 ANSI_ESCAPE = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
 
@@ -435,48 +444,70 @@ async def get_catalog(payload: CatalogRequest):
         raise HTTPException(status_code=502, detail=f"Scrape failed: {e}")
     return {"status": "success", "count": len(videos), "videos": videos}
 
+@app.post("/api/pb/concurrency")
+async def set_pb_concurrency(payload: ConcurrencyRequest):
+    global pb_dl_limit
+    pb_dl_limit = max(1, min(payload.max_parallel, 8))
+    async with pb_dl_cond:
+        pb_dl_cond.notify_all()
+    return {"status": "ok", "max_parallel": pb_dl_limit}
+
 async def process_one_video(task_id: str, url: str, quality: str, catalog_title: str = ""):
-    """Probe one video, then run the existing download worker. Limited by pb_semaphore."""
+    """Probe with Playwright (capped at PB_MAX_PROBES), then download in parallel up to pb_dl_limit."""
+    global pb_dl_active
     loop = asyncio.get_running_loop()
-    async with pb_semaphore:
-        try:
+    try:
+        async with pb_probe_sem:
             push_log_sync(f"STATUS:{task_id}:SEARCHING:Probing video page...")
             push_log_sync(f"[{task_id}] [PB] Probing: {url}")
             probe = await pb_engine.probe_video(url)
 
-            if "error" in probe:
-                push_log_sync(f"STATUS:{task_id}:FAILED:{probe['error']}")
-                return
+        if "error" in probe:
+            push_log_sync(f"STATUS:{task_id}:FAILED:{probe['error']}")
+            return
 
-            chosen = pick_quality(quality, probe["available_qualities"])
-            if not chosen:
-                push_log_sync(f"STATUS:{task_id}:FAILED:No qualities found")
-                return
-            avail = ", ".join(probe["available_qualities"])
-            push_log_sync(f"[{task_id}] [PB] Available qualities: {avail}")
-            if chosen != quality:
-                push_log_sync(f"[{task_id}] [PB] {quality} unavailable, using {chosen}")
+        chosen = pick_quality(quality, probe["available_qualities"])
+        if not chosen:
+            push_log_sync(f"STATUS:{task_id}:FAILED:No qualities found")
+            return
+        avail = ", ".join(probe["available_qualities"])
+        push_log_sync(f"[{task_id}] [PB] Available qualities: {avail}")
+        if chosen != quality:
+            push_log_sync(f"[{task_id}] [PB] {quality} unavailable, using {chosen}")
 
-            # Page title from the probe is the most reliable; catalog title is the fallback.
-            title = probe.get("title") or catalog_title
-            filename = make_filename(url, title, chosen, task_id)
-            note = f"Stream found at {chosen}" + (f" ({quality} not available; have {avail})" if chosen != quality else "")
-            push_log_sync(f"STATUS:{task_id}:FOUND:{note}")
-            # download_process_worker emits FILENAME/STATUS/PROGRESS with this same task_id.
-            # Awaiting it keeps the semaphore held until the file is finished.
+        title = probe.get("title") or catalog_title
+        filename = make_filename(url, title, chosen, task_id)
+        note = f"Stream found at {chosen}" + (f" ({quality} not available; have {avail})" if chosen != quality else "")
+        push_log_sync(f"STATUS:{task_id}:FOUND:{note}")
+
+        async with pb_dl_cond:
+            while pb_dl_active >= pb_dl_limit:
+                await pb_dl_cond.wait()
+            pb_dl_active += 1
+        try:
             await loop.run_in_executor(
                 None, download_process_worker,
                 task_id, probe["streams"][chosen], filename,
                 probe.get("referer", url), probe.get("cookies", "")
             )
-        except Exception as e:
-            push_log_sync(f"STATUS:{task_id}:FAILED:{type(e).__name__}: {e}")
+        finally:
+            async with pb_dl_cond:
+                pb_dl_active -= 1
+                pb_dl_cond.notify_all()
+    except Exception as e:
+        push_log_sync(f"STATUS:{task_id}:FAILED:{type(e).__name__}: {e}")
 
 @app.post("/api/pb/queue")
 async def queue_batch(payload: BatchDownloadRequest):
     """Create task IDs up front (so the UI can track them), then process in the background."""
+    global pb_dl_limit
     if not payload.video_urls:
         raise HTTPException(status_code=400, detail="No videos selected.")
+
+    if payload.max_parallel is not None:
+        pb_dl_limit = max(1, min(payload.max_parallel, 8))
+        async with pb_dl_cond:
+            pb_dl_cond.notify_all()
 
     tasks = []
     for url in payload.video_urls:
@@ -487,7 +518,7 @@ async def queue_batch(payload: BatchDownloadRequest):
         pb_jobs.add(job)
         job.add_done_callback(pb_jobs.discard)
 
-    return {"status": "queued", "quality": payload.quality, "tasks": tasks}
+    return {"status": "queued", "quality": payload.quality, "max_parallel": pb_dl_limit, "tasks": tasks}
 
 if __name__ == "__main__":
     uvicorn.run(app, host="0.0.0.0", port=8085)
