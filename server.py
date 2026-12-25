@@ -49,7 +49,9 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="EC2 Stream Grabber Console", lifespan=lifespan)
 
 app.mount("/static", StaticFiles(directory=os.path.join(BASE_DIR, "static")), name="static")
+from batcher import router as batcher_router
 app.include_router(config_router, prefix="/api")
+app.include_router(batcher_router)
 
 # 2. Initialize the PB Engine
 pb_engine = PimpBunnyEngine(headless=True)
