@@ -8,6 +8,9 @@
           <option value="uvicorn" />
           <option value="pydantic" />
           <option value="playwright" />
+          <option value="jinja2" />
+          <option value="requests" />
+          <option value="pytest" />
         </list>
       </option>
     </inspection_tool>
