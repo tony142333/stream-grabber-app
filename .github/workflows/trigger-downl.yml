@@ -1,0 +1,17 @@
+name: Trigger DownL Image Build
+
+on:
+  push:
+    branches: [ main ]
+
+jobs:
+  trigger:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dispatch event to DownL
+        run: |
+          curl -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${{ secrets.GH_PAT }}" \
+            https://api.github.com/repos/tony142333/DownL/dispatches \
+            -d '{"event_type":"stream-grabber-updated"}'
